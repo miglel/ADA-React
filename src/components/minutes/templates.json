@@ -1,0 +1,26 @@
+[
+  {
+    "id": "executive",
+    "name": "Minuta ejecutiva",
+    "description": "Resumen breve de decisiones, responsables y fechas.",
+    "sections": ["Resumen ejecutivo", "Decisiones", "Acuerdos y responsables", "Próxima revisión"]
+  },
+  {
+    "id": "project",
+    "name": "Seguimiento de proyecto",
+    "description": "Estado, avances, riesgos y próximos hitos.",
+    "sections": ["Objetivo de la sesión", "Avances", "Riesgos y bloqueos", "Acuerdos de seguimiento", "Próximos hitos"]
+  },
+  {
+    "id": "team",
+    "name": "Reunión de equipo",
+    "description": "Registro de asistencia, temas tratados y compromisos.",
+    "sections": ["Participantes", "Agenda", "Temas tratados", "Compromisos", "Próxima sesión"]
+  },
+  {
+    "id": "workshop",
+    "name": "Taller técnico",
+    "description": "Hallazgos, alternativas y tareas técnicas.",
+    "sections": ["Alcance", "Hallazgos", "Alternativas revisadas", "Decisiones técnicas", "Tareas pendientes"]
+  }
+]
