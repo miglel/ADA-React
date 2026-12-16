@@ -7,4 +7,8 @@ module.exports = defineConfig([
   {
     ignores: ['dist/*'],
   },
+  {
+    files: ['server/**/*.mjs'],
+    languageOptions: { ecmaVersion: 'latest', globals: { Buffer: 'readonly' } },
+  },
 ]);

@@ -72,17 +72,23 @@ async function textFrom({ name, ext, buffer }) {
   return clean;
 }
 
-async function parseBody(request) {
+async function parseBody(request, limit = 43 * mb) {
   let size = 0;
   const chunks = [];
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 43 * mb) throw new Error('El envío supera el tamaño máximo permitido.');
+    if (size > limit) throw new Error('El envío supera el tamaño máximo permitido.');
     chunks.push(chunk);
   }
   const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Solicitud de minuta inválida.');
   return body;
+}
+
+export async function readChatDocument(request) {
+  const file = readUpload(await parseBody(request, 14 * mb), [...documentTypes, '.md', '.csv']);
+  const text = await textFrom(file);
+  return { name: file.name, text: text.slice(0, 12000), truncated: text.length > 12000 };
 }
 
 function field(input, limit, label, required = false) {

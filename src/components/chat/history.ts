@@ -3,9 +3,18 @@ export type Message = {
   role: 'user' | 'assistant';
   text: string;
   images?: string[];
+  documents?: ChatDocument[];
   usage?: TokenUsage;
   sources?: SourcePreview[];
+  sourcesVerified?: boolean;
+  generatedFile?: GeneratedFile;
+  fileOnly?: boolean;
+  steps?: string[];
 };
+
+export type GeneratedFile = { name: string; path: string };
+
+export type ChatDocument = { name: string; text: string; truncated?: boolean; indexedAs?: string };
 
 export type TokenUsage = { input: number; output: number; model: string; imported?: true };
 export type SourcePreview = { title: string; section?: string; page?: number; excerpt: string };

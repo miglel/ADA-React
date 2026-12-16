@@ -1,4 +1,4 @@
-import type { Conversation, Message, SourcePreview, TokenUsage } from './history';
+import type { ChatDocument, Conversation, Message, SourcePreview, TokenUsage } from './history';
 
 const imagePattern = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/;
 const maxFileSize = 64 * 1024 * 1024;
@@ -29,8 +29,12 @@ function isUsage(value: unknown): value is TokenUsage {
 function parseMessage(value: unknown): Message {
   if (!isObject(value) || (value.role !== 'user' && value.role !== 'assistant') ||
       !boundedText(value.text, 1000000) ||
-      (value.images !== undefined && (!Array.isArray(value.images) || value.images.length > 3 ||
+      (value.images !== undefined && (!Array.isArray(value.images) || value.images.length > 5 ||
         value.images.some(image => !boundedText(image, 3000000) || !imagePattern.test(image)))) ||
+      (value.documents !== undefined && (!Array.isArray(value.documents) || value.documents.length > 3 ||
+        value.documents.some(doc => !isObject(doc) || !boundedText(doc.name, 255) || !boundedText(doc.text, 12000) ||
+          (doc.truncated !== undefined && typeof doc.truncated !== 'boolean')) ||
+        value.documents.reduce((total, doc) => total + doc.text.length, 0) > 12000)) ||
       (value.sources !== undefined && (!Array.isArray(value.sources) || value.sources.length > 25 ||
         value.sources.some(source => !isSourcePreview(source)))) ||
       (value.usage !== undefined && !isUsage(value.usage))) {
@@ -41,6 +45,12 @@ function parseMessage(value: unknown): Message {
     role: value.role,
     text: value.text,
     images: value.images as string[] | undefined,
+    documents: value.documents as ChatDocument[] | undefined,
+    fileOnly: value.fileOnly === true,
+    generatedFile: isObject(value.generatedFile) && typeof value.generatedFile.name === 'string' &&
+      typeof value.generatedFile.path === 'string' ? { name: value.generatedFile.name, path: value.generatedFile.path } : undefined,
+    steps: Array.isArray(value.steps) ? value.steps.filter((step): step is string => typeof step === 'string').slice(0, 20) : undefined,
+    sourcesVerified: value.sourcesVerified === true,
     sources: (value.sources as SourcePreview[] | undefined)?.map(({ title, section, page, excerpt }) => ({ title, section, page, excerpt })),
     usage: isUsage(value.usage) ? { input: value.usage.input, output: value.usage.output, model: value.usage.model, imported: true } : undefined,
   };

@@ -1,7 +1,10 @@
-import type { ChangeEvent, CSSProperties, FormEvent } from "react";
+import { ToolActivity } from "./tool-activity";
+import { saveText, saveXlsx, tableGrid } from "./block-download";
+import type { ClipboardEvent, ChangeEvent, CSSProperties, FormEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "expo-router";
 import { Answer } from "./answer";
+import { DocumentsPanel } from "./documents";
 import { ChatTree } from "./chat-tree";
 import "./chat.css";
 import {
@@ -11,6 +14,8 @@ import {
   printConversation,
 } from "./conversation-file";
 import type {
+  ChatDocument,
+  GeneratedFile,
   ChatSpace,
   Conversation,
   Message,
@@ -77,15 +82,22 @@ async function streamReply(
   update: (text: string) => void,
   recordUsage: (usage: TokenUsage) => void,
   recordSources: (sources: SourcePreview[]) => void,
+  report: (event: { step?: string; file?: GeneratedFile; fileError?: string; fileOnly?: boolean }) => void,
 ) {
+  const latest = messages.at(-1);
+  const refersToImage = /\b(imagen(?:es)?|capturas?|fotos?|pantallas?|diagramas?)\b/i.test(
+    (latest?.text || "").normalize("NFD").replace(/\p{Mark}/gu, ""),
+  );
   const response = await fetch(api + "/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      messages: messages.map(({ role, text, images }) => ({
+      messages: messages.slice(-80).map(({ role, text, images, documents }, index, recent) => ({
         role,
         text,
-        images,
+        images: (index === recent.length - 1 || (refersToImage && !recent.slice(index + 1).some(message => message.images?.length))) ? images : undefined,
+        documents: !recent.slice(index + 1).some(message => message.documents?.length) ? documents?.filter(doc => !doc.indexedAs) : undefined,
+        indexedFiles: documents?.flatMap(doc => doc.indexedAs ? [doc.indexedAs] : []),
       })),
       prompt,
       language,
@@ -121,6 +133,7 @@ async function streamReply(
         if (event.done) return;
         if (typeof event.text === "string") update(event.text);
         if (event.usage) recordUsage(event.usage);
+        report(event);
         if (Array.isArray(event.sources))
           recordSources(event.sources.slice(0, 25).filter(isSourcePreview));
       }
@@ -141,13 +154,17 @@ export default function Chat() {
   const [selected, setSelected] = useState<string>();
   const [draft, setDraft] = useState("");
   const [images, setImages] = useState<string[]>([]);
+  const [documents, setDocuments] = useState<ChatDocument[]>([]);
+  const attaching = useRef(false);
+  const originals = useRef(new Map<ChatDocument, File>());
+  const [documentStep, setDocumentStep] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [storageError, setStorageError] = useState("");
   const [ready, setReady] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [provider, setProvider] = useState("");
-  const [section, setSection] = useState<"chat" | "usage">("chat");
+  const [section, setSection] = useState<"chat" | "usage" | "documents">("chat");
   const [settingsSection, setSettingsSection] =
     useState<keyof typeof settingsSections>("personality");
   const [settings, setSettings] = useState(defaultPreferences);
@@ -233,7 +250,7 @@ export default function Chat() {
       .then(({ mode }) => {
         if (mounted)
           setProvider(
-            { demo: "Modo demo", azure: "Azure OpenAI", openai: "OpenAI" }[
+            { demo: "Modo demo", azure: "Azure OpenAI", openai: "OpenAI", local: "Qwen3 local" }[
               mode as string
             ] || "",
           );
@@ -283,6 +300,8 @@ export default function Chat() {
     setDrawer(false);
     setDraft("");
     setImages([]);
+    setDocuments([]);
+    originals.current.clear();
     setError("");
   }
 
@@ -462,46 +481,158 @@ export default function Chat() {
     }
   }
 
-  async function attach(event: ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(event.currentTarget.files ?? []);
-    event.currentTarget.value = "";
-    if (
-      files.length + images.length > 3 ||
-      files.some(
-        (file) =>
-          file.size > 2 * 1024 * 1024 ||
-          !/^image\/(png|jpeg|webp|gif)$/.test(file.type),
-      )
-    ) {
-      setError(
-        "Adjunta hasta tres imágenes PNG, JPG, WebP o GIF de hasta 2 MB cada una.",
-      );
+  async function attachFiles(files: File[]) {
+    if (!files.length || attaching.current) return;
+    const pictures = files.filter(file => /^image\/(png|jpeg|webp|gif)$/.test(file.type));
+    const filesToRead = files.filter(file => !pictures.includes(file));
+    if (images.length + pictures.length > 5 || pictures.some(file => file.size > 2 * 1024 * 1024)) {
+      setError("Puedes adjuntar hasta cinco imágenes de 2 MB cada una.");
       return;
     }
+    if (documents.length + filesToRead.length > 3 || filesToRead.some(file =>
+      file.size > 10 * 1024 * 1024 || !/\.(pdf|docx?|txt|md|csv)$/i.test(file.name))) {
+      setError("Puedes adjuntar hasta tres documentos PDF, Word, TXT, Markdown o CSV de 10 MB cada uno.");
+      return;
+    }
+    attaching.current = true;
+    setFileBusy(true);
     try {
-      const attachments = await Promise.all(files.map(readImage));
-      setImages((previous) => [...previous, ...attachments].slice(0, 3));
+      const attachments = await Promise.all(pictures.map(readImage));
+      const extracted: ChatDocument[] = [];
+      let available = 12000 - documents.reduce((count, item) => count + item.text.length, 0);
+      for (const file of filesToRead) {
+
+        const base64 = (await readImage(file)).split(",")[1];
+        const response = await fetch(api + "/api/chat/document", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: file.name, base64 }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "No se pudo leer el documento.");
+        const text = data.text.slice(0, available);
+        const document = { name: data.name, text, truncated: data.truncated || text.length < data.text.length };
+        extracted.push(document);
+        if (/\.(pdf|docx|txt|md)$/i.test(file.name)) originals.current.set(document, file);
+        available -= text.length;
+      }
+      setImages(previous => [...previous, ...attachments]);
+      setDocuments(previous => [...previous, ...extracted]);
       setError("");
-    } catch {
-      setError("No se pudieron leer las imágenes.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "No se pudieron leer los adjuntos.");
+    } finally {
+      attaching.current = false;
+      setFileBusy(false);
+    }
+  }
+
+  async function indexAttachment(document: ChatDocument) {
+    const file = originals.current.get(document);
+    if (!file || fileBusy || stream.current) return;
+    setFileBusy(true);
+    setError("");
+    const call = async (path: string, options?: RequestInit) => {
+      const response = await fetch(api + "/api/documents" + path, options);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "No se pudo indexar el adjunto.");
+      return data;
+    };
+    try {
+      setDocumentStep(`Subiendo ${file.name} para indexar…`);
+      const form = new FormData();
+      form.append("file", file);
+      const { saved } = await call("/upload", { method: "POST", body: form });
+      const job = await call("/index", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ blob_name: saved }) });
+      if (job.status !== "skipped") {
+        let done = false;
+        for (let attempt = 0; attempt < 120; attempt++) {
+          const jobs = await call("/jobs");
+          const current = jobs.find((entry: { job_id: string }) => entry.job_id === job.job_id);
+          if (current?.status === "error") throw new Error(current.error || "La indexación falló.");
+          if (current?.status === "done") { done = true; break; }
+          setDocumentStep(`Indexando ${saved}… ${current?.progress ?? 0}% ${current?.step || ""}`);
+          await new Promise(resolve => setTimeout(resolve, 1500));
+        }
+        if (!done) throw new Error("La indexación sigue en curso. Consulta el progreso en Archivos.");
+      }
+      setDocuments(previous => previous.map(item => item === document ? { ...item, text: "", truncated: false, indexedAs: saved } : item));
+      originals.current.delete(document);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "No se pudo indexar el adjunto.");
+    } finally {
+      setDocumentStep("");
+      setFileBusy(false);
+    }
+  }
+
+  function attach(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = "";
+    void attachFiles(files);
+  }
+
+  function pasteImages(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith("image/"));
+    if (!files.length) return;
+    if (!event.clipboardData.getData("text/plain")) event.preventDefault();
+    void attachFiles(files);
+  }
+
+  async function exportReply(message: Message, format: "word" | "xlsx" | "pdf" | "md") {
+    const transcript = viewport.current?.querySelector<HTMLElement>(".transcript");
+    const article = transcript?.querySelector<HTMLElement>(`[data-message="${message.id}"]`);
+    if (!transcript || !article || fileBusy || stream.current) return;
+    const title = active?.title || "Respuesta ADA";
+    setError("");
+    setFileBusy(true);
+    try {
+      if (format === "md") saveText(message.text, title, "md", "text/markdown");
+      else if (format === "word") {
+        const { exportWord } = await import("./word-export");
+        await exportWord({ id: message.id, title, updatedAt: Date.now(), messages: [message] }, transcript);
+      } else if (format === "xlsx") {
+        const tables = Array.from(article.querySelectorAll<HTMLTableElement>(".answer table"));
+        const grids = tables.map(tableGrid);
+        const rows = grids.length ? grids.flatMap((grid, index) => index ? [[], ...grid] : grid) :
+          [[{ value: "Respuesta", header: true, rows: 1, columns: 1 }],
+           ...message.text.split("\n").filter(Boolean).map(value => [{ value, header: false, rows: 1, columns: 1 }])];
+        await saveXlsx(rows, title, { header: appearance.tableHeader,
+          headerInk: tableTextColor(appearance.tableHeader), border: appearance.tableBorder });
+      } else {
+        transcript.dataset.printReply = "";
+        article.dataset.printTarget = "";
+        try {
+          await Promise.allSettled(Array.from(article.querySelectorAll("img"), image => image.decode()));
+          printConversation(title);
+        } finally {
+          delete transcript.dataset.printReply;
+          delete article.dataset.printTarget;
+        }
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "No se pudo exportar la respuesta.");
+    } finally {
+      setFileBusy(false);
     }
   }
 
   async function send(event: FormEvent) {
     event.preventDefault();
     const text = draft.trim();
-    if (!ready || stream.current || fileBusy || (!text && !images.length))
+    if (!ready || stream.current || fileBusy || (!text && !images.length && !documents.length))
       return;
     const outgoing: Message = {
       id: crypto.randomUUID(),
       role: "user",
       text,
       images,
+      documents,
     };
     // A stopped request can leave a user message without a corresponding reply.
     const conversationMessages = [...messages, outgoing];
     const requestMessages = conversationMessages.filter(
-      (message) => message.text || message.images?.length,
+      (message) => message.text || message.images?.length || message.documents?.length,
     );
     const reply: Message = {
       id: crypto.randomUUID(),
@@ -512,7 +643,7 @@ export default function Chat() {
       id: selected ?? crypto.randomUUID(),
       title:
         active?.title ??
-        (text.replace(/\s+/g, " ").slice(0, 64) || "Consulta con imágenes"),
+        (text.replace(/\s+/g, " ").slice(0, 64) || "Consulta con adjuntos"),
       updatedAt: performance.timeOrigin + event.timeStamp,
       messages: [...conversationMessages, reply],
       spaceId: active ? active.spaceId ?? defaultSpace.id : draftSpace,
@@ -524,6 +655,8 @@ export default function Chat() {
     setSelected(chat.id);
     setDraft("");
     setImages([]);
+    setDocuments([]);
+    originals.current.clear();
     setError("");
     setPending(true);
     updateChat(chat);
@@ -531,14 +664,18 @@ export default function Chat() {
     let answer = "";
     let usage: TokenUsage | undefined;
     let sources: SourcePreview[] | undefined;
+    let generatedFile: GeneratedFile | undefined;
+    let fileOnly = false;
+    let fileFailed = false;
+    const steps: string[] = [];
     let frame = 0;
     const withReply = () => ({
       ...chat,
       messages:
-        answer || usage || sources?.length
+        answer || usage || sources?.length || steps.length || generatedFile
           ? [
               ...conversationMessages,
-              { ...reply, text: answer, usage, sources },
+              { ...reply, text: answer, usage, sources, sourcesVerified: !!sources?.length, steps: [...steps], generatedFile, fileOnly },
             ]
           : conversationMessages,
     });
@@ -561,8 +698,17 @@ export default function Chat() {
         (value) => {
           sources = value;
         },
+        ({ step, file, fileError, fileOnly: only }) => {
+          if (only) fileOnly = true;
+          if (step && steps.at(-1) !== step) {
+            steps.push(step);
+            updateChat(withReply());
+          }
+          if (file) generatedFile = { name: file.name, path: file.path };
+          if (fileError) { fileFailed = true; setError(fileError); }
+        },
       );
-      if (!answer) setError("El modelo devolvió una respuesta vacía.");
+      if (!answer && !fileFailed) setError("El modelo devolvió una respuesta vacía.");
     } catch (cause) {
       if (!controller.signal.aborted)
         setError(
@@ -631,6 +777,13 @@ export default function Chat() {
         <Link href="./minutas" asChild>
           <a className="new-chat sidebar-minutes"><span aria-hidden="true">▤</span> Minutas</a>
         </Link>
+        {provider === "Qwen3 local" && (
+          <button type="button" className="new-chat sidebar-minutes"
+            aria-pressed={section === "documents"}
+            onClick={() => { setSection("documents"); setDrawer(false); }}>
+            Archivos
+          </button>
+        )}
         <input
           hidden
           ref={backupPicker}
@@ -882,7 +1035,7 @@ export default function Chat() {
             ☰
           </button>
           <strong>
-            {section === "chat" ? (active?.title ?? "Nuevo chat") : "Consumo"}
+            {section === "chat" ? (active?.title ?? "Nuevo chat") : section === "documents" ? "Archivos" : "Consumo"}
           </strong>
           <div className="topbar-actions">
             {section === "chat" && active && !pending && (
@@ -926,6 +1079,7 @@ export default function Chat() {
           </div>
         </header>
         {section === "usage" && <UsagePanel history={history} />}
+        {section === "documents" && <DocumentsPanel api={api} />}
         {section !== "chat" && storageError && (
           <p className="error settings-error" role="alert">
             {storageError}
@@ -967,6 +1121,8 @@ export default function Chat() {
                             <div className="speaker">
                               <img src="/ada/icon.png" alt="" /> ADA
                             </div>
+                            {!!message.steps?.length && (streaming || !message.fileOnly) &&
+                              <ToolActivity steps={message.steps} running={streaming} />}
                             {message.text ? (
                               <Answer
                                 text={message.text}
@@ -974,20 +1130,38 @@ export default function Chat() {
                                 api={api}
                                 appearance={appearance}
                               />
-                            ) : (
+                            ) : (streaming && !message.steps?.length) ? (
                               <p className="waiting">
                                 {streaming
                                   ? "Preparando respuesta…"
                                   : "El proveedor registró uso sin devolver texto."}
                               </p>
-                            )}
-                            {!!message.sources?.length && (
+                            ) : null}
+                            {message.generatedFile && <div className="chat-generated-file">
+                              <a className="generated-file-tag" download={message.generatedFile.name}
+                                aria-label={`Descargar ${message.generatedFile.name}`}
+                                href={api + "/api/chat/file?" + new URLSearchParams({ path: message.generatedFile.path })}>
+                                <span aria-hidden="true">↓</span> {message.generatedFile.name}
+                              </a>
+                              {!message.fileOnly && <small>Guardado en {message.generatedFile.path}</small>}
+                            </div>}
+                            {!streaming && message.text && !message.fileOnly && <details className="reply-export">
+                              <summary>Exportar respuesta</summary>
+                              <div className="document-actions">
+                                {([["word", "Word"], ["xlsx", "Excel"], ["pdf", "Guardar como PDF"], ["md", "Markdown"]] as const)
+                                  .map(([format, label]) => <button key={format} type="button" disabled={fileBusy || pending}
+                                    onClick={() => void exportReply(message, format)}>{label}</button>)}
+                              </div>
+                            </details>}
+                            {message.sourcesVerified && !!message.sources?.length && (
                               <SourcePreviews sources={message.sources} />
                             )}
                           </>
                         ) : (
                           <div className="user-bubble">
                             {message.text && <div>{message.text}</div>}
+                            {message.documents?.map((document, index) =>
+                              <p key={index}>{document.name}{document.truncated && " · texto parcial"}</p>)}
                             {message.images?.map((image, index) => (
                               <img
                                 key={index}
@@ -1035,6 +1209,7 @@ export default function Chat() {
                 </p>
               )}
               <form className="composer" onSubmit={send}>
+                {documentStep && <p role="status">{documentStep}</p>}
                 {images.length > 0 && (
                   <div className="attachments">
                     {images.map((image, index) => (
@@ -1055,8 +1230,21 @@ export default function Chat() {
                     ))}
                   </div>
                 )}
+                {!!documents.length && <div className="composer-documents">
+                  {documents.map((document, index) => <span key={index}>
+                    {document.name}{document.indexedAs ? " · indexado" : document.truncated ? " · texto parcial" : ""}{" "}
+                    {provider === "Qwen3 local" && originals.current.has(document) && <>
+                      {document.truncated && <small>¿Quieres indexarlo para consultar el documento completo? </small>}
+                      <button type="button" disabled={fileBusy || pending}
+                        onClick={() => void indexAttachment(document)}>Indexar documento</button>{" "}
+                    </>}
+                    <button type="button" aria-label={`Quitar ${document.name}`}
+                      disabled={fileBusy} onClick={() => { originals.current.delete(document); setDocuments(previous => previous.filter((_, i) => i !== index)); }}>×</button>
+                  </span>)}
+                </div>}
                 <textarea
                   ref={input}
+                  onPaste={pasteImages}
                   value={draft}
                   rows={2}
                   aria-label="Mensaje"
@@ -1078,7 +1266,7 @@ export default function Chat() {
                     hidden
                     ref={picker}
                     type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.doc,.docx,.txt,.md,.csv"
                     multiple
                     onChange={attach}
                   />
@@ -1087,7 +1275,7 @@ export default function Chat() {
                     className="attach"
                     onClick={() => picker.current?.click()}
                   >
-                    ＋ Adjuntar imagen
+                    ＋ Adjuntar archivos
                   </button>
                   {pending ? (
                     <button
@@ -1104,7 +1292,7 @@ export default function Chat() {
                       type="submit"
                       className="send"
                       disabled={
-                        !ready || fileBusy || (!draft.trim() && !images.length)
+                        !ready || fileBusy || (!draft.trim() && !images.length && !documents.length)
                       }
                     >
                       Enviar <span aria-hidden="true">↑</span>

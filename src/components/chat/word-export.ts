@@ -114,7 +114,7 @@ export async function exportWord(conversation: Conversation, transcript: HTMLEle
     const body = article?.querySelector<HTMLElement>('.answer, .user-bubble');
     const rendered = body ? await blocks(body) : [];
     children.push(...(rendered.length ? rendered : message.text.split('\n').map(text => new Paragraph({ text }))));
-    for (const source of message.sources ?? []) {
+    for (const source of (message.sourcesVerified ? message.sources ?? [] : [])) {
       const location = sourceLocation(source);
       children.push(new Paragraph({ children: [new TextRun({ text: source.title + (location ? ' · ' + location : ''), bold: true })] }),
         new Paragraph({ text: source.excerpt }));
