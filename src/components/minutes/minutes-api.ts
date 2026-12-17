@@ -1,6 +1,7 @@
+import { api, authenticated, uuid } from '../session';
 import type { Minute, MinuteImage } from './minutes-store';
 
-export const api = process.env.EXPO_PUBLIC_ADA_API_URL ?? (__DEV__ ? 'http://localhost:8787' : '');
+export { api };
 const mb = 1024 * 1024;
 const imageTypes = { png: 'png', jpg: 'jpeg', jpeg: 'jpeg', webp: 'webp', gif: 'gif' } as const;
 export const documentAccept = '.pdf,.doc,.docx,.txt';
@@ -33,13 +34,13 @@ export async function encodeFile(file: File) {
 
 export async function encodeImage(file: File): Promise<MinuteImage> {
   assertUpload(file, imageAccept, 8);
-  return { id: crypto.randomUUID(), name: file.name, data: `data:image/${imageType(file)};base64,${await readData(file)}` };
+  return { id: uuid(), name: file.name, data: `data:image/${imageType(file)};base64,${await readData(file)}` };
 }
 
 export const imageUpload = ({ id, name, data }: MinuteImage) => ({ id, name, base64: data.split(',')[1] });
 
 async function request<T>(action: string, payload: unknown): Promise<T> {
-  const response = await fetch(api + '/api/minutes/' + action, {
+  const response = await authenticated(api + '/api/minutes/' + action, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
     signal: AbortSignal.timeout(170000),
   }).catch((error: Error) => {

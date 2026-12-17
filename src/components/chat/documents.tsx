@@ -1,3 +1,4 @@
+import { authenticated } from '../session';
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 
@@ -18,7 +19,7 @@ export function DocumentsPanel({ api }: { api: string }) {
   const [notice, setNotice] = useState('');
 
   const call = useCallback(async (path = '', options?: RequestInit) => {
-    const response = await fetch(api + '/api/documents' + path, options);
+    const response = await authenticated(api + '/api/documents' + path, options);
     const data = await response.json().catch(() => null);
     if (!response.ok) throw new Error(data?.error || 'No se pudo consultar el índice local.');
     return data;

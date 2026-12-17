@@ -1,0 +1,8 @@
+.ada-login { height: 100dvh; overflow: auto; display: flex; background: #fcf7fa; color: #30202b; font: 16px system-ui; }
+.ada-login form { margin: auto; display: grid; gap: 20px; width: min(360px, 83vw); padding: 32px min(7vw, 40px); background: white; border-radius: 24px; box-shadow: 0 12px 55px #67143612; }
+.ada-login strong { letter-spacing: .22em; color: #a71761; }
+.ada-login h1 { margin: 0; font-size: 28px; }
+.ada-login label { display: grid; gap: 7px; font-size: 14px; }
+.ada-login input, .ada-login button { font: 16px system-ui; padding: 13px; border-radius: 12px; border: 1px solid #decfd7; min-width: 0; }
+.ada-login button { cursor: pointer; font-weight: 600; background: #a71761; color: white; border: none; }
+.ada-login button[type=button], .ada-login span { color: #921354; background: transparent; }

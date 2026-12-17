@@ -13,7 +13,9 @@ npm run chat:server
 
 Abre http://127.0.0.1:8787. El modo demo transmite una respuesta de muestra sin credenciales. Durante el desarrollo puedes dejar el servidor de Node activo y levantar Expo con `npm run web` en otra terminal.
 
-El chat web conserva el historial en IndexedDB dentro del navegador. Usa el primer mensaje como título y muestra la fecha de la última consulta. Admite HTML sanitizado, Markdown, imágenes HTTPS o embebidas como PNG, JPEG, WebP y GIF, bloques de código, Mermaid y fórmulas KaTeX. Los botones de copia conservan la indentación del código y exportan las tablas como HTML y texto tabulado.
+El chat web guarda el historial por cuenta en SQLite en la laptop. La cuenta admin importa el historial anterior de IndexedDB al entrar desde el navegador y la dirección originales. Si subes para revisar mensajes, toca la flecha sobre el cuadro de escritura para volver al final y seguir la respuesta en curso.
+
+El chat usa el primer mensaje como título y muestra la fecha de la última consulta. Admite HTML sanitizado, Markdown, imágenes HTTPS o embebidas como PNG, JPEG, WebP y GIF, bloques de código, Mermaid y fórmulas KaTeX. Los botones de copia conservan la indentación del código y exportan las tablas como HTML y texto tabulado.
 
 Selecciona el idioma de respuesta en el chat. Abre **Configuración** en la barra lateral para editar la personalidad de ADA, elegir el tema claro u oscuro y cambiar los colores de tablas y textos de avisos y botones. Estas preferencias se guardan en el navegador.
 
@@ -55,6 +57,12 @@ Las claves se leen en Node. Solo usa `EXPO_PUBLIC_ADA_API_URL` si necesitas conf
 Configura `CHAT_SOURCES` como un arreglo JSON para consultar varias fuentes en paralelo. Cada entrada incluye `name`, `type`, `endpoint` y opcionalmente `keyEnv`, `titleField` y `contentField`. El adaptador `azure-search` requiere también `index`. Por defecto los campos de resultado son `title` y `content`.
 
 El adaptador `custom` envía por POST `{"query":"pregunta del usuario","limit":4}` y espera `{"documents":[{"title":"Título","content":"Fragmento"}]}`. Si se configura `keyEnv`, envía su valor como token Bearer. Los fragmentos alimentan el contexto de GPT-4o. Para conectar otro contrato, ajusta el adaptador en `server/chat.mjs`.
+
+### Concurrencia en ADA Local
+
+Con el servidor de inferencia activo en el puerto 8000, ejecuta `node scripts/test-parallel.mjs` para comparar una solicitud con cinco simultáneas. La prueba arranca una copia temporal del servidor web en la interfaz local y usa cuentas desechables. Consume capacidad real de la GPU durante la medición.
+
+El perfil de la laptop usa un único modelo de texto con procesamiento por lotes continuo. Hasta cinco solicitudes comparten el cómputo según la carga. Cada una tiene 8192 tokens de contexto. Una sexta espera un espacio disponible. Las solicitudes de visión requieren cambiar el modelo cargado en la GPU, lo que puede añadir espera.
 
 ## Get started
 

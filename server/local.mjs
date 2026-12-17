@@ -76,11 +76,6 @@ export async function handleDocuments(request, response, url) {
     'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
   }).end(JSON.stringify(data));
   try {
-    const host = request.headers.host;
-    if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host ?? '') ||
-        (request.headers.origin && !/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(request.headers.origin))) {
-      return send(403, { error: 'Operación disponible desde ADA local.' });
-    }
     const options = { method: request.method, signal: AbortSignal.timeout(60000) };
     let upstream = path;
     if (request.method === 'POST') {

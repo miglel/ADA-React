@@ -1,3 +1,4 @@
+import { api, authenticated, identity } from "../session";
 export type Message = {
   id: string;
   role: 'user' | 'assistant';
@@ -52,53 +53,42 @@ function openHistory() {
   return database;
 }
 
-export async function loadHistory(): Promise<Conversation[]> {
+async function write(change: unknown) {
+  const response = await authenticated(api + '/api/history', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
+  });
+  if (!response.ok) throw new Error('No se pudo guardar el historial.');
+}
+
+async function importLegacy() {
   const db = await openHistory();
-  return new Promise((resolve, reject) => {
-    const request = db.transaction('conversations').objectStore('conversations').getAll();
-    request.onsuccess = () => resolve(request.result.sort((a, b) => b.updatedAt - a.updatedAt));
-    request.onerror = () => reject(request.error);
-  });
+  for (const kind of ['spaces', 'conversations']) {
+    const items = await new Promise<unknown[]>((resolve, reject) => {
+      const request = db.transaction(kind).objectStore(kind).getAll();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    for (const item of items) await write({ action: 'import', kind, item });
+  }
+  localStorage.setItem('ada-imported-v1', '1');
 }
 
-export async function saveConversation(conversation: Conversation): Promise<void> {
-  return writeHistory('conversations', store => { store.put(conversation); });
+export async function loadHistory(): Promise<[Conversation[], ChatSpace[]]> {
+  if (identity() === 'admin' && !localStorage.getItem('ada-imported-v1')) await importLegacy();
+  const response = await authenticated(api + '/api/history');
+  if (!response.ok) throw new Error('Historial no disponible');
+  const { conversations, spaces }: { conversations: Conversation[]; spaces: ChatSpace[] } = await response.json();
+  return [conversations.sort((a, b) => b.updatedAt - a.updatedAt), spaces];
 }
 
-export async function deleteConversations(ids: string[]): Promise<void> {
-  return writeHistory('conversations', store => ids.forEach(id => store.delete(id)));
+let pending = Promise.resolve();
+function enqueue(change: unknown) {
+  const next = pending.then(() => write(change));
+  pending = next.catch(() => {});
+  return next;
 }
 
-export async function loadSpaces(): Promise<ChatSpace[]> {
-  const db = await openHistory();
-  return new Promise((resolve, reject) => {
-    const request = db.transaction('spaces').objectStore('spaces').getAll();
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-export async function saveSpace(space: ChatSpace): Promise<void> {
-  return writeHistory('spaces', store => { store.put(space); });
-}
-
-export async function moveConversations(ids: string[], spaceId: string): Promise<void> {
-  return writeHistory('conversations', store => {
-    for (const id of ids) {
-      const request = store.get(id);
-      request.onsuccess = () => {
-        if (request.result) store.put({ ...request.result, spaceId });
-      };
-    }
-  });
-}
-
-async function writeHistory(name: string, write: (store: IDBObjectStore) => void) {
-  const db = await openHistory();
-  return new Promise<void>((resolve, reject) => {
-    const transaction = db.transaction(name, 'readwrite');
-    transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.error);
-    write(transaction.objectStore(name));
-  });
-}
+export const saveConversation = (item: Conversation) => enqueue({ action: 'save', kind: 'conversations', item });
+export const saveSpace = (item: ChatSpace) => enqueue({ action: 'save', kind: 'spaces', item });
+export const deleteConversations = (ids: string[]) => enqueue({ action: 'delete', ids });
+export const moveConversations = (ids: string[], spaceId: string) => enqueue({ action: 'move', ids, spaceId });

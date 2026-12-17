@@ -1,3 +1,4 @@
+import { scoped, uuid } from '../session';
 import { Link } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent } from 'react';
@@ -82,7 +83,7 @@ export default function Minutes() {
       setMinutes(items);
       setProjects(groups.sort((a, b) => a.name.localeCompare(b.name, 'es-MX')));
       try {
-        const stored = JSON.parse(localStorage.getItem(preferencesKey) ?? 'null');
+        const stored = JSON.parse(localStorage.getItem(scoped(preferencesKey)) ?? 'null');
         if (stored?.appearance) setAppearance({ ...defaultPreferences.appearance, ...stored.appearance });
       } catch { /* The default theme is available even when preferences cannot be read. */ }
     }).catch(() => { if (mounted) setError('No se pudo leer el historial local de minutas.'); })
@@ -115,7 +116,7 @@ export default function Minutes() {
     }
     setProjectSaving(true);
     try {
-      const project = { id: crypto.randomUUID(), name, description: String(data.get('description') ?? '').trim(),
+      const project = { id: uuid(), name, description: String(data.get('description') ?? '').trim(),
         owner: String(data.get('owner') ?? '').trim(), createdAt: stamp() };
       await saveProject(project);
       setProjects(prior => [...prior, project].sort((a, b) => a.name.localeCompare(b.name, 'es-MX')));
@@ -139,7 +140,7 @@ export default function Minutes() {
       const result = await generateMinute(input);
       const now = stamp();
       const { content, title } = splitMinute(result.content, input.title.trim() || 'Minuta de la sesión');
-      const minute = { id: crypto.randomUUID(), title: input.title.trim() || title, content, projectId: projectId || undefined,
+      const minute = { id: uuid(), title: input.title.trim() || title, content, projectId: projectId || undefined,
         template, meetingDate: input.meetingDate, images: result.images, createdAt: now, updatedAt: now };
       await persist(minute);
       navigate({ kind: 'preview', minuteId: minute.id, fromProject });

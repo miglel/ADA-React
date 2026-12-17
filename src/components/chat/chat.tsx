@@ -1,3 +1,4 @@
+import { api, authenticated, identity, logout, scoped, uuid } from '../session';
 import { ToolActivity } from "./tool-activity";
 import { saveText, saveXlsx, tableGrid } from "./block-download";
 import type { ClipboardEvent, ChangeEvent, CSSProperties, FormEvent } from "react";
@@ -26,7 +27,6 @@ import {
   defaultSpace,
   deleteConversations,
   loadHistory,
-  loadSpaces,
   moveConversations,
   saveConversation,
   saveSpace,
@@ -45,9 +45,6 @@ import {
 } from "./settings";
 import { SourcePreviews } from "./source-previews";
 
-const api =
-  process.env.EXPO_PUBLIC_ADA_API_URL ??
-  (__DEV__ ? "http://localhost:8787" : "");
 const emptyMessages: Message[] = [];
 const date = new Intl.DateTimeFormat("es-MX", {
   year: "numeric",
@@ -88,7 +85,7 @@ async function streamReply(
   const refersToImage = /\b(imagen(?:es)?|capturas?|fotos?|pantallas?|diagramas?)\b/i.test(
     (latest?.text || "").normalize("NFD").replace(/\p{Mark}/gu, ""),
   );
-  const response = await fetch(api + "/api/chat", {
+  const response = await authenticated(api + "/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -190,6 +187,7 @@ export default function Chat() {
   const input = useRef<HTMLTextAreaElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const [showJump, setShowJump] = useState(false);
   const active = history.find((chat) => chat.id === selected);
   const messages = active?.messages ?? emptyMessages;
   const tokens = getUsage(messages);
@@ -208,7 +206,7 @@ export default function Chat() {
       if (!mounted) return;
       try {
         const saved = JSON.parse(
-          localStorage.getItem(preferencesKey) || "null",
+          localStorage.getItem(scoped(preferencesKey)) || "null",
         ) as Partial<Preferences> | null;
         if (saved)
           setSettings({
@@ -230,7 +228,7 @@ export default function Chat() {
         setStorageError("No se pudieron cargar las preferencias de ADA.");
       }
     });
-    void Promise.all([loadHistory(), loadSpaces()])
+    void loadHistory()
       .then(([items, folders]) => {
         if (mounted) {
           setHistory(items);
@@ -240,12 +238,12 @@ export default function Chat() {
         }
       })
       .catch(() => {
-        if (mounted) setStorageError("El historial local no está disponible.");
+        if (mounted) setStorageError("No se pudo cargar el historial de la cuenta.");
       })
       .finally(() => {
         if (mounted) setReady(true);
       });
-    void fetch(api + "/api/status")
+    void authenticated(api + "/api/status")
       .then((response) => response.json())
       .then(({ mode }) => {
         if (mounted)
@@ -262,18 +260,36 @@ export default function Chat() {
     };
   }, []);
 
+  function jumpToLatest() {
+    const view = viewport.current;
+    follow.current = true;
+    if (view) view.scrollTop = view.scrollHeight;
+    setShowJump(false);
+  }
+
   useEffect(() => {
-    if (follow.current && viewport.current)
-      viewport.current.scrollTop = viewport.current.scrollHeight;
-  }, [messages, section]);
+    const view = viewport.current;
+    const transcript = view?.querySelector(".transcript");
+    if (!view || !transcript) {
+      setShowJump(false);
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      if (follow.current) view.scrollTop = view.scrollHeight;
+      setShowJump(view.scrollHeight - view.scrollTop - view.clientHeight > 48);
+    });
+    observer.observe(view);
+    observer.observe(transcript);
+    return () => observer.disconnect();
+  }, [selected, section, messages.length]);
 
   function changeSettings(next: Preferences) {
     setSettings(next);
     try {
-      localStorage.setItem(preferencesKey, JSON.stringify(next));
+      localStorage.setItem(scoped(preferencesKey), JSON.stringify(next));
     } catch {
       setStorageError(
-        "No se pudieron guardar las preferencias en este navegador.",
+        "No se pudieron guardar las preferencias en la cuenta.",
       );
     }
   }
@@ -288,7 +304,7 @@ export default function Chat() {
 
   function persist(chat: Conversation) {
     void saveConversation(chat).catch(() =>
-      setStorageError("No se pudo guardar el historial en este navegador."),
+      setStorageError("No se pudo guardar el historial en la cuenta."),
     );
   }
 
@@ -370,7 +386,7 @@ export default function Chat() {
     }
     setFileBusy(true);
     try {
-      const space = { id: editingSpace?.id ?? crypto.randomUUID(), name };
+      const space = { id: editingSpace?.id ?? uuid(), name };
       await saveSpace(space);
       setSpaces((previous) =>
         [...previous.filter((folder) => folder.id !== space.id), space].sort(
@@ -503,7 +519,7 @@ export default function Chat() {
       for (const file of filesToRead) {
 
         const base64 = (await readImage(file)).split(",")[1];
-        const response = await fetch(api + "/api/chat/document", {
+        const response = await authenticated(api + "/api/chat/document", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name: file.name, base64 }),
         });
@@ -532,7 +548,7 @@ export default function Chat() {
     setFileBusy(true);
     setError("");
     const call = async (path: string, options?: RequestInit) => {
-      const response = await fetch(api + "/api/documents" + path, options);
+      const response = await authenticated(api + "/api/documents" + path, options);
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "No se pudo indexar el adjunto.");
       return data;
@@ -623,7 +639,7 @@ export default function Chat() {
     if (!ready || stream.current || fileBusy || (!text && !images.length && !documents.length))
       return;
     const outgoing: Message = {
-      id: crypto.randomUUID(),
+      id: uuid(),
       role: "user",
       text,
       images,
@@ -635,12 +651,12 @@ export default function Chat() {
       (message) => message.text || message.images?.length || message.documents?.length,
     );
     const reply: Message = {
-      id: crypto.randomUUID(),
+      id: uuid(),
       role: "assistant",
       text: "",
     };
     const chat = {
-      id: selected ?? crypto.randomUUID(),
+      id: selected ?? uuid(),
       title:
         active?.title ??
         (text.replace(/\s+/g, " ").slice(0, 64) || "Consulta con adjuntos"),
@@ -777,7 +793,7 @@ export default function Chat() {
         <Link href="./minutas" asChild>
           <a className="new-chat sidebar-minutes"><span aria-hidden="true">▤</span> Minutas</a>
         </Link>
-        {provider === "Qwen3 local" && (
+        {identity() === "admin" && provider === "Qwen3 local" && (
           <button type="button" className="new-chat sidebar-minutes"
             aria-pressed={section === "documents"}
             onClick={() => { setSection("documents"); setDrawer(false); }}>
@@ -898,6 +914,9 @@ export default function Chat() {
           onClick={() => settingsDialog.current?.showModal()}
         >
           Configuración
+        </button>
+        <button className="sidebar-settings-button" style={{overflowWrap: "anywhere"}} onClick={() => void logout()}>
+          Cerrar sesión · {identity()}
         </button>
       </aside>
       <dialog
@@ -1092,8 +1111,9 @@ export default function Chat() {
               ref={viewport}
               onScroll={(event) => {
                 const view = event.currentTarget;
-                follow.current =
-                  view.scrollHeight - view.scrollTop - view.clientHeight < 96;
+                const remaining = view.scrollHeight - view.scrollTop - view.clientHeight;
+                follow.current = remaining <= 48;
+                setShowJump(!follow.current);
               }}
             >
               {messages.length ? (
@@ -1140,6 +1160,17 @@ export default function Chat() {
                             {message.generatedFile && <div className="chat-generated-file">
                               <a className="generated-file-tag" download={message.generatedFile.name}
                                 aria-label={`Descargar ${message.generatedFile.name}`}
+                                onClick={async event => {
+                                  event.preventDefault();
+                                  const link = event.currentTarget;
+                                  const response = await authenticated(link.href);
+                                  if (!response.ok) return setStorageError("No se pudo descargar el archivo.");
+                                  const download = document.createElement("a");
+                                  download.href = URL.createObjectURL(await response.blob());
+                                  download.download = link.download;
+                                  download.click();
+                                  setTimeout(() => URL.revokeObjectURL(download.href), 30000);
+                                }}
                                 href={api + "/api/chat/file?" + new URLSearchParams({ path: message.generatedFile.path })}>
                                 <span aria-hidden="true">↓</span> {message.generatedFile.name}
                               </a>
@@ -1196,6 +1227,20 @@ export default function Chat() {
               )}
             </div>
             <div className="composer-area">
+              {showJump && (
+                <button
+                  className="jump-latest"
+                  type="button"
+                  aria-label="Ir al último mensaje"
+                  title="Ir al último mensaje"
+                  onClick={jumpToLatest}
+                >
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12 4v16m-7-7 7 7 7-7" />
+                  </svg>
+                </button>
+              )}
               <div className="chat-options">
                 <span>
                   {tokens.calls
@@ -1233,7 +1278,7 @@ export default function Chat() {
                 {!!documents.length && <div className="composer-documents">
                   {documents.map((document, index) => <span key={index}>
                     {document.name}{document.indexedAs ? " · indexado" : document.truncated ? " · texto parcial" : ""}{" "}
-                    {provider === "Qwen3 local" && originals.current.has(document) && <>
+                    {identity() === "admin" && provider === "Qwen3 local" && originals.current.has(document) && <>
                       {document.truncated && <small>¿Quieres indexarlo para consultar el documento completo? </small>}
                       <button type="button" disabled={fileBusy || pending}
                         onClick={() => void indexAttachment(document)}>Indexar documento</button>{" "}

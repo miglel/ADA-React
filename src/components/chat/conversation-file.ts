@@ -1,3 +1,4 @@
+import { uuid } from '../session';
 import type { ChatDocument, Conversation, Message, SourcePreview, TokenUsage } from './history';
 
 const imagePattern = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/;
@@ -41,7 +42,7 @@ function parseMessage(value: unknown): Message {
     throw new Error('El respaldo contiene un mensaje, adjunto o fuente inválidos.');
   }
   return {
-    id: crypto.randomUUID(),
+    id: uuid(),
     role: value.role,
     text: value.text,
     images: value.images as string[] | undefined,
@@ -73,7 +74,7 @@ export async function importConversation(file: File): Promise<Conversation> {
       !Array.isArray(messages) || !messages.length || messages.length > 5000) {
     throw new Error('El respaldo tiene una fecha, título o historial inválidos.');
   }
-  return { id: crypto.randomUUID(), title, updatedAt, messages: messages.map(parseMessage) };
+  return { id: uuid(), title, updatedAt, messages: messages.map(parseMessage) };
 }
 
 export function conversationFilename(title: string) {

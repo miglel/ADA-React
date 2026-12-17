@@ -1,5 +1,6 @@
+import { Login } from '../components/login';
 import { Stack } from 'expo-router';
 
 export default function WebLayout() {
-  return <Stack screenOptions={{ headerShown: false }} />;
+  return <Login><Stack screenOptions={{ headerShown: false }} /></Login>;
 }

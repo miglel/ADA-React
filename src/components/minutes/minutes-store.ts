@@ -1,3 +1,4 @@
+import { scoped } from '../session';
 import { minuteExamples } from './minute-examples';
 
 export type Project = { id: string; name: string; description: string; owner: string; createdAt: number };
@@ -18,7 +19,7 @@ let database: Promise<IDBDatabase> | undefined;
 
 function openMinutes() {
   database ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open('ada-minutes', 2);
+    const request = indexedDB.open(scoped('ada-minutes'), 2);
     request.onupgradeneeded = ({ oldVersion }) => {
       if (oldVersion < 1) {
         request.result.createObjectStore('minutes', { keyPath: 'id' });
